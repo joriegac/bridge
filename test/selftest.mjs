@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Self-test for the Covalent MCP server. It calls no model: both halves are driven against a fake peer CLI that echoes
+// Self-test for the PromptPong MCP server. It calls no model: both halves are driven against a fake peer CLI that echoes
 // the arguments and stdin it was given. On Windows the fake is a .cmd shim, so the cmd.exe quoting path is exercised.
 // Run: node test/selftest.mjs
 import { spawn } from 'node:child_process';

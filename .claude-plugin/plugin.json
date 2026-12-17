@@ -1,9 +1,9 @@
 {
-  "name": "covalent",
-  "displayName": "Covalent",
-  "version": "3.1.0",
+  "name": "promptpong",
+  "displayName": "PromptPong",
+  "version": "3.2.0",
   "license": "MIT",
-  "description": "Covalent links Claude Code and the Codex CLI on this computer. In Claude Code it adds Codex as a second agent: ask, delegate, review and continue conversations. An independent plugin, not an OpenAI product.",
+  "description": "PromptPong links Claude Code and the Codex CLI on this computer. In Claude Code it adds Codex as a second agent: ask, delegate, review and continue conversations. An independent plugin, not an OpenAI product.",
   "author": {
     "name": "José Rafael Noriega Cedeño"
   },

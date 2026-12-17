@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <title>PromptPong</title>
+  <rect width="512" height="512" rx="116" fill="#FAF9F5"/>
+  <g transform="translate(51 51) scale(0.8)">
+  <path d="M 297.7 248.3 Q 346.1 323.9 405.9 388.9 Q 407.6 407.6 388.9 405.9 Q 312.9 357.1 248.3 297.7 Z" fill="#D97757"/>
+  <path d="M 263.7 297.7 Q 201.7 351.4 131.6 397.4 Q 112.9 399.1 114.6 380.4 Q 168.5 318.2 214.3 248.3 Z" fill="#D97757"/>
+  <path d="M 214.3 263.7 Q 163.1 187.9 103.3 120.3 Q 101.6 101.6 120.3 103.3 Q 196.3 154.7 263.7 214.3 Z" fill="#D97757"/>
+  <path d="M 248.3 214.3 Q 310.3 157.9 383.3 111.7 Q 401.9 110.1 400.3 128.7 Q 343.5 191.1 297.7 263.7 Z" fill="#D97757"/>
+  <path d="M 256.0 256.0 L 452.0 256.0" stroke="#111111" stroke-width="50" stroke-linecap="round"/>
+  <path d="M 256.0 256.0 L 256.0 452.0" stroke="#111111" stroke-width="50" stroke-linecap="round"/>
+  <path d="M 256.0 256.0 L 60.0 256.0" stroke="#111111" stroke-width="50" stroke-linecap="round"/>
+  <path d="M 256.0 256.0 L 256.0 60.0" stroke="#111111" stroke-width="50" stroke-linecap="round"/>
+  </g>
+</svg>

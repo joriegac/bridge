@@ -1,11 +1,11 @@
 {
-  "name": "covalent",
+  "name": "promptpong",
   "interface": {
-    "displayName": "Covalent"
+    "displayName": "PromptPong"
   },
   "plugins": [
     {
-      "name": "covalent",
+      "name": "promptpong",
       "source": {
         "source": "local",
         "path": "./"
