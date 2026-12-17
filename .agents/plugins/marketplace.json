@@ -1,0 +1,16 @@
+{
+  "name": "bridge",
+  "interface": {
+    "displayName": "Bridge"
+  },
+  "plugins": [
+    {
+      "name": "bridge",
+      "source": {
+        "source": "local",
+        "path": "./"
+      },
+      "category": "Coding"
+    }
+  ]
+}

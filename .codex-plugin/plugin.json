@@ -1,0 +1,50 @@
+{
+  "name": "bridge",
+  "version": "3.0.0",
+  "license": "MIT",
+  "description": "Bridge between Codex and Claude Code on this computer. In Codex it adds Claude Code as a second agent; a local bridge, not an Anthropic product.",
+  "mcpServers": {
+    "claude": {
+      "command": "node",
+      "args": [
+        "./server/server.mjs",
+        "--peer",
+        "claude",
+        "--cwd-required"
+      ],
+      "cwd": ".",
+      "startup_timeout_sec": 30,
+      "tool_timeout_sec": 1800,
+      "env_vars": [
+        "CLAUDE_BIN",
+        "CLAUDE_CONFIG_DIR",
+        "CLAUDE_BRIDGE_MODEL",
+        "CLAUDE_BRIDGE_HISTORY",
+        "CLAUDE_BRIDGE_MAX_PARALLEL",
+        "CLAUDE_BRIDGE_SYNC_WAIT_SEC",
+        "CLAUDE_BRIDGE_JOB_TIMEOUT_SEC",
+        "CLAUDE_BRIDGE_MAX_DEPTH",
+        "CLAUDE_BRIDGE_ALLOW_BYPASS",
+        "CLAUDE_BRIDGE_EXTRA_PATH",
+        "CLAUDE_BRIDGE_STATE_DIR",
+        "CLAUDE_BRIDGE_KEEP_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "CLAUDE_BRIDGE_DEPTH",
+        "CLAUDE_BRIDGE_READ_ONLY"
+      ]
+    }
+  },
+  "interface": {
+    "displayName": "Bridge",
+    "shortDescription": "Ask, delegate to and co-edit with Claude Code",
+    "longDescription": "Runs the Claude Code CLI installed on this computer as a second agent: ask it questions, hand it tasks in the background, get a read-only review of your changes, and continue earlier conversations by label. Needs Node 18 or later and Claude Code, installed and signed in.",
+    "developerName": "José Rafael Noriega Cedeño",
+    "category": "Coding",
+    "capabilities": [
+      "Interactive",
+      "Write"
+    ],
+    "composerIcon": "./assets/icons/bridge-to-claude-32.png",
+    "logo": "./assets/icons/bridge-to-claude-512.png"
+  }
+}

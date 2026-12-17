@@ -1,0 +1,15 @@
+{
+  "name": "bridge",
+  "description": "Local marketplace for the Bridge plugin.",
+  "owner": {
+    "name": "José Rafael Noriega Cedeño"
+  },
+  "plugins": [
+    {
+      "name": "bridge",
+      "source": "./",
+      "description": "Adds the Codex CLI as a second agent in Claude Code; a local bridge, not an OpenAI product.",
+      "version": "3.0.0"
+    }
+  ]
+}

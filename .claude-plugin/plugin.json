@@ -1,0 +1,43 @@
+{
+  "name": "bridge",
+  "displayName": "Bridge",
+  "version": "3.0.0",
+  "license": "MIT",
+  "description": "Bridge between Claude Code and the Codex CLI on this computer. In Claude Code it adds Codex as a second agent: ask, delegate, review and continue conversations. A local bridge, not an OpenAI product.",
+  "author": {
+    "name": "José Rafael Noriega Cedeño"
+  },
+  "keywords": [
+    "codex",
+    "claude",
+    "agent",
+    "review",
+    "bridge"
+  ],
+  "mcpServers": {
+    "codex": {
+      "command": "node",
+      "args": [
+        "${CLAUDE_PLUGIN_ROOT}/server/server.mjs",
+        "--peer",
+        "codex"
+      ],
+      "env": {
+        "CLAUDE_BRIDGE_HISTORY": "${user_config.history}"
+      }
+    }
+  },
+  "userConfig": {
+    "history": {
+      "type": "string",
+      "title": "History access",
+      "description": "bridge: read only conversations the bridge has run. local: also allow other local Codex conversations when a request names the project folder. off: no history reads.",
+      "options": [
+        "bridge",
+        "local",
+        "off"
+      ],
+      "default": "bridge"
+    }
+  }
+}

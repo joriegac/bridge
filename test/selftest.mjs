@@ -1,0 +1,233 @@
+#!/usr/bin/env node
+// Self-test for the Bridge MCP server. It calls no model: both halves are driven against a fake peer CLI that echoes
+// the arguments and stdin it was given. On Windows the fake is a .cmd shim, so the cmd.exe quoting path is exercised.
+// Run: node test/selftest.mjs
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const SERVER = path.join(ROOT, 'server', 'server.mjs');
+const WIN = process.platform === 'win32';
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-selftest-'));
+const CODEX_ID = '11111111-2222-3333-4444-555555555555';
+const CLAUDE_ID = '66666666-7777-8888-9999-000000000000';
+
+// ---------------------------------------------------------------- fake peer CLIs
+fs.writeFileSync(path.join(tmp, 'fake-peer.js'), `
+const kind = process.argv[2], args = process.argv.slice(3);
+if (args.includes('--help')) { console.log('--restricted --strict-mcp-config --tools --system-prompt-snapshot'); process.exit(0); }
+if (args.includes('--version')) { console.log('fake-peer 1.0'); process.exit(0); }
+let stdin = '';
+process.stdin.on('data', d => { stdin += d; }).on('end', () => {
+  const report = JSON.stringify({ args, stdin });
+  if (kind === 'codex') {
+    console.log(JSON.stringify({ type: 'thread.started', thread_id: '${CODEX_ID}' }));
+    console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: report } }));
+    console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 1, output_tokens: 1 } }));
+  } else {
+    console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: '${CLAUDE_ID}', model: 'fake' }));
+    console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: report, session_id: '${CLAUDE_ID}' }));
+  }
+});`);
+function fakeBin(kind) {
+  if (WIN) {
+    const f = path.join(tmp, `fake-${kind}.cmd`);
+    fs.writeFileSync(f, `@node "%~dp0fake-peer.js" ${kind} %*\r\n`);
+    return f;
+  }
+  const f = path.join(tmp, `fake-${kind}`);
+  fs.writeFileSync(f, `#!/bin/sh\nexec node "$(dirname "$0")/fake-peer.js" ${kind} "$@"\n`, { mode: 0o755 });
+  return f;
+}
+const CODEX_BIN = fakeBin('codex'), CLAUDE_BIN = fakeBin('claude');
+
+// ---------------------------------------------------------------- a minimal MCP client
+const stateDir = (peer, extraEnv = {}) => path.join(tmp, `state-${peer}-${Object.keys(extraEnv).join('-') || 'default'}`);
+function server(peer, extraEnv = {}, extraArgs = []) {
+  const state = stateDir(peer, extraEnv);
+  const child = spawn(process.execPath, [SERVER, '--peer', peer, ...extraArgs], {
+    env: { ...process.env, CODEX_BIN, CLAUDE_BIN, CLAUDE_BRIDGE_STATE_DIR: state, CODEX_HOME: path.join(tmp, 'codex-home'),
+      CLAUDE_CONFIG_DIR: path.join(tmp, 'claude-home'), ...extraEnv },
+    stdio: ['pipe', 'pipe', 'inherit'],
+  });
+  const seen = []; const waiting = new Map(); let buf = ''; let n = 0;
+  child.stdout.on('data', d => {
+    buf += d; let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+      if (!line) continue;
+      const msg = JSON.parse(line); seen.push(msg);
+      if (msg.id != null && waiting.has(msg.id)) { waiting.get(msg.id)(msg); waiting.delete(msg.id); }
+    }
+  });
+  const write = obj => child.stdin.write(`${typeof obj === 'string' ? obj : JSON.stringify(obj)}\n`);
+  const request = (method, params) => new Promise(res => { const id = ++n; waiting.set(id, res); write({ jsonrpc: '2.0', id, method, params }); });
+  const call = async (name, args = {}) => {
+    const r = await request('tools/call', { name, arguments: args });
+    return { ...r, text: r.result?.content?.map(c => c.text).join('\n') ?? '', isError: Boolean(r.result?.isError) };
+  };
+  return { child, seen, write, request, call, close: () => child.kill() };
+}
+const report = r => JSON.parse(r.text.split('\n\n')[0]); // the fake's answer is the first paragraph of the result
+
+// ---------------------------------------------------------------- tests
+let failed = 0;
+async function test(name, fn) {
+  try { await fn(); console.log(`PASS  ${name}`); } catch (e) { failed++; console.log(`FAIL  ${name}\n      ${e.message}`); }
+}
+function check(cond, msg) { if (!cond) throw new Error(msg); }
+
+const codex = server('codex');
+await codex.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'claude-code', version: '1' } });
+codex.write({ jsonrpc: '2.0', method: 'notifications/initialized' });
+
+await test('initialize offers the newest version for an unknown one, echoes a known one', async () => {
+  const a = await codex.request('initialize', { protocolVersion: '2099-01-01', capabilities: {}, clientInfo: { name: 'x' } });
+  const b = await codex.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'x' } });
+  check(a.result.protocolVersion === '2025-11-25', `got ${a.result.protocolVersion}`);
+  check(b.result.protocolVersion === '2025-06-18', `got ${b.result.protocolVersion}`);
+});
+await test('tools/list returns the six codex tools', async () => {
+  const r = await codex.request('tools/list', {});
+  const names = r.result.tools.map(t => t.name).join(',');
+  check(names === 'codex,codex_job,codex_review,codex_sessions,codex_history,codex_status', names);
+});
+await test('unknown tool is a JSON-RPC -32602 error', async () => {
+  const r = await codex.request('tools/call', { name: 'nope', arguments: {} });
+  check(r.error?.code === -32602, JSON.stringify(r));
+});
+await test('notifications get no reply; malformed JSON gets -32700; bad envelopes get -32600', async () => {
+  const before = codex.seen.length;
+  codex.write({ jsonrpc: '2.0', method: 'ping' });
+  codex.write({ jsonrpc: '2.0', method: 'initialize', params: { protocolVersion: '2025-06-18' } });
+  codex.write('{not json');
+  codex.write({ jsonrpc: '9.9', id: 'v', method: 'ping' });
+  codex.write({ jsonrpc: '2.0', id: true, method: 'ping' });
+  await codex.request('ping', {});
+  const extra = codex.seen.slice(before);
+  check(extra.length === 4, `expected 4 messages, got ${JSON.stringify(extra)}`);
+  check(extra.some(m => m.error?.code === -32700 && m.id === null), 'no parse error reply');
+  check(extra.some(m => m.error?.code === -32600 && m.id === 'v'), 'wrong jsonrpc version accepted');
+  check(extra.some(m => m.error?.code === -32600 && m.id === null), 'boolean id accepted');
+});
+await test('a string "false" for a boolean argument is refused', async () => {
+  const r = await codex.call('codex', { prompt: 'x', cwd: tmp, background: 'false' });
+  check(r.isError && /background must be a boolean/.test(r.text), r.text);
+});
+await test('an empty job_ids list does not mean "all jobs"', async () => {
+  const r = await codex.call('codex_job', { action: 'cancel', job_ids: [] });
+  check(r.isError && /job_ids is empty/.test(r.text), r.text);
+});
+await test('resuming a conversation the bridge did not start is refused', async () => {
+  const r = await codex.call('codex', { prompt: 'x', cwd: tmp, session: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' });
+  check(r.isError && /not a session this bridge has run/.test(r.text), r.text);
+});
+await test('status finds the peer CLI', async () => {
+  const r = await codex.call('codex_status');
+  check(!r.isError && /fake-peer 1\.0/.test(r.text), r.text);
+});
+await test('a drive or filesystem root as cwd reaches the CLI intact', async () => {
+  const root = path.parse(tmp).root;
+  const r = await codex.call('codex', { prompt: 'hello', cwd: root });
+  check(!r.isError, r.text);
+  const { args, stdin } = report(r);
+  check(args[args.indexOf('--cd') + 1] === root, `--cd got ${args[args.indexOf('--cd') + 1]}`);
+  check(args.at(-1) === '-' && args.includes('--output-last-message'), `later arguments were damaged: ${JSON.stringify(args)}`);
+  check(stdin.endsWith('hello'), 'prompt did not arrive on stdin');
+});
+await test('a folder with spaces and a trailing separator is passed resolved', async () => {
+  const dir = path.join(tmp, 'with space'); fs.mkdirSync(dir, { recursive: true });
+  const r = await codex.call('codex', { prompt: 'x', cwd: dir + path.sep });
+  check(!r.isError, r.text);
+  check(report(r).args[report(r).args.indexOf('--cd') + 1] === dir, JSON.stringify(report(r).args));
+});
+await test('a single string still works where a list is expected', async () => {
+  const r = await codex.call('codex', { prompt: 'x', cwd: tmp, permission_mode: 'workspace-write', add_dirs: path.join(tmp, 'with space'), track_changes: false });
+  check(!r.isError, r.text);
+  check(report(r).args.includes('--add-dir'), JSON.stringify(report(r).args));
+});
+if (WIN) {
+  await test('a folder name cmd.exe would misread is refused', async () => {
+    const dir = path.join(tmp, 'R&D'); fs.mkdirSync(dir, { recursive: true });
+    const r = await codex.call('codex', { prompt: 'x', cwd: dir });
+    check(r.isError && /not allowed on this platform/.test(r.text), r.text);
+  });
+}
+codex.close();
+
+const claude = server('claude', {}, ['--cwd-required']);
+await claude.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'codex-mcp-client', version: '1' } });
+await test('the Codex half requires cwd for a new conversation', async () => {
+  const r = await claude.call('claude', { prompt: 'x' });
+  check(r.isError && /cwd is required/.test(r.text), r.text);
+});
+await test('standing instructions reach Claude (command line, or stdin through a shim)', async () => {
+  const r = await claude.call('claude', { prompt: 'do it', cwd: tmp, label: 'selftest' });
+  check(!r.isError, r.text);
+  const { args, stdin } = report(r);
+  if (WIN) check(stdin.startsWith('[Claude Bridge note v1]') && !args.includes('--append-system-prompt'), 'note not sent on stdin');
+  else check(args.includes('--append-system-prompt'), 'system prompt flag missing');
+  check(stdin.includes('do it'), 'prompt missing');
+});
+await test('a resumed conversation does not reuse the first run\'s system prompt', async () => {
+  const r = await claude.call('claude', { prompt: 'again', session: 'selftest' });
+  check(!r.isError, r.text);
+  const { args } = report(r);
+  check(args.includes('--resume') && args[args.indexOf('--system-prompt-snapshot') + 1] === 'off', JSON.stringify(args));
+});
+await test('a Claude review runs restricted, without MCP servers, with a fixed tool list', async () => {
+  fs.writeFileSync(path.join(tmp, 'a.txt'), 'x');
+  const r = await claude.call('claude_review', { cwd: tmp, scope: 'files', paths: ['a.txt'] });
+  check(!r.isError, r.text);
+  const { args } = report(r);
+  for (const f of ['--restricted', '--strict-mcp-config', '--tools']) check(args.includes(f), `${f} missing: ${JSON.stringify(args)}`);
+});
+claude.close();
+
+// A preview saved while history was on must be dropped once history is off.
+const quietEnv = { CLAUDE_BRIDGE_HISTORY: 'off' };
+const quietDb = path.join(stateDir('claude', quietEnv), 'sessions.json');
+fs.mkdirSync(path.dirname(quietDb), { recursive: true });
+fs.writeFileSync(quietDb, JSON.stringify({ [CLAUDE_ID]: { cwd: tmp, turns: 1, updated: '2026-01-01T00:00:00Z', last_prompt: 'old secret', last_result: 'old answer' } }));
+const quiet = server('claude', quietEnv, ['--cwd-required']);
+await quiet.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'codex-mcp-client', version: '1' } });
+await test('with history off, no preview is saved or shown, and an earlier one is dropped', async () => {
+  const run = await quiet.call('claude', { prompt: 'secret plan', session: CLAUDE_ID });
+  check(!run.isError, run.text);
+  const db = JSON.parse(fs.readFileSync(quietDb, 'utf8'));
+  check(db[CLAUDE_ID] && db[CLAUDE_ID].turns === 2, `session not updated: ${JSON.stringify(db)}`);
+  check(!('last_prompt' in db[CLAUDE_ID]) && !('last_result' in db[CLAUDE_ID]), `previews still saved: ${JSON.stringify(db[CLAUDE_ID])}`);
+  const r = await quiet.call('claude_sessions');
+  check(!/last ask|secret/.test(r.text), r.text);
+});
+quiet.close();
+
+const local = server('claude', { CLAUDE_BRIDGE_HISTORY: 'local' }, ['--cwd-required']);
+await local.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'codex-mcp-client', version: '1' } });
+await test('another conversation can only be continued in the project it belongs to', async () => {
+  // A real-looking Claude Code transcript that belongs to another project.
+  const other = path.join(tmp, 'other-project'); fs.mkdirSync(other, { recursive: true });
+  const id = 'bbbbbbbb-cccc-dddd-eeee-ffffffffffff';
+  const dir = path.join(tmp, 'claude-home', 'projects', 'other-project'); fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, `${id}.jsonl`), `${JSON.stringify({ type: 'user', sessionId: id, cwd: other, timestamp: '2026-01-01T00:00:00Z', message: { role: 'user', content: 'hello' } })}\n`);
+  const wrong = await local.call('claude', { prompt: 'x', cwd: tmp, session: id });
+  check(wrong.isError && /no readable transcript/.test(wrong.text), `continued in the wrong project: ${wrong.text}`);
+  const right = await local.call('claude', { prompt: 'x', cwd: other, session: id });
+  check(!right.isError && report(right).args.includes('--resume'), `refused in its own project: ${right.text}`);
+});
+local.close();
+
+const relative = server('codex', { CODEX_BIN: path.join('bin', 'codex') });
+await relative.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'claude-code', version: '1' } });
+await test('a relative CLI path is refused instead of being looked up from the project folder', async () => {
+  const r = await relative.call('codex_status');
+  check(r.isError && /NOT FOUND/.test(r.text), r.text);
+});
+relative.close();
+
+fs.rmSync(tmp, { recursive: true, force: true });
+console.log(failed ? `\n${failed} test(s) failed` : '\nAll tests passed');
+process.exit(failed ? 1 : 0);
