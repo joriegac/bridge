@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Self-test for the Bridge MCP server. It calls no model: both halves are driven against a fake peer CLI that echoes
+// Self-test for the Covalent MCP server. It calls no model: both halves are driven against a fake peer CLI that echoes
 // the arguments and stdin it was given. On Windows the fake is a .cmd shim, so the cmd.exe quoting path is exercised.
 // Run: node test/selftest.mjs
 import { spawn } from 'node:child_process';
@@ -227,6 +227,24 @@ await test('a relative CLI path is refused instead of being looked up from the p
   check(r.isError && /NOT FOUND/.test(r.text), r.text);
 });
 relative.close();
+
+// Claude Code passes the plugin's free-text "History access" option as CLAUDE_PLUGIN_OPTION_HISTORY.
+const option = server('codex', { CLAUDE_PLUGIN_OPTION_HISTORY: ' Off ', CLAUDE_BRIDGE_HISTORY: 'local' });
+await option.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'claude-code', version: '1' } });
+await test('the plugin option sets history (case and spaces ignored) and wins over the variable', async () => {
+  const r = await option.call('codex_status');
+  check(!r.isError && /History: off/.test(r.text), r.text);
+  const h = await option.call('codex_history', { action: 'list' });
+  check(h.isError && /History disabled/.test(h.text), h.text);
+});
+option.close();
+const typo = server('codex', { CLAUDE_PLUGIN_OPTION_HISTORY: 'everything' });
+await typo.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'claude-code', version: '1' } });
+await test('an unknown history value falls back to the safe default', async () => {
+  const r = await typo.call('codex_status');
+  check(!r.isError && /History: bridge sessions only/.test(r.text), r.text);
+});
+typo.close();
 
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log(failed ? `\n${failed} test(s) failed` : '\nAll tests passed');

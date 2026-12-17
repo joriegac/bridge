@@ -1,11 +1,11 @@
 {
-  "name": "bridge",
+  "name": "covalent",
   "interface": {
-    "displayName": "Bridge"
+    "displayName": "Covalent"
   },
   "plugins": [
     {
-      "name": "bridge",
+      "name": "covalent",
       "source": {
         "source": "local",
         "path": "./"

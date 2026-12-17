@@ -1,8 +1,8 @@
 {
-  "name": "bridge",
-  "version": "3.0.0",
+  "name": "covalent",
+  "version": "3.1.0",
   "license": "MIT",
-  "description": "Bridge between Codex and Claude Code on this computer. In Codex it adds Claude Code as a second agent; a local bridge, not an Anthropic product.",
+  "description": "Covalent links Codex and Claude Code on this computer. In Codex it adds Claude Code as a second agent; an independent plugin, not an Anthropic product.",
   "mcpServers": {
     "claude": {
       "command": "node",
@@ -35,7 +35,7 @@
     }
   },
   "interface": {
-    "displayName": "Bridge",
+    "displayName": "Covalent",
     "shortDescription": "Ask, delegate to and co-edit with Claude Code",
     "longDescription": "Runs the Claude Code CLI installed on this computer as a second agent: ask it questions, hand it tasks in the background, get a read-only review of your changes, and continue earlier conversations by label. Needs Node 18 or later and Claude Code, installed and signed in.",
     "developerName": "José Rafael Noriega Cedeño",
@@ -44,7 +44,7 @@
       "Interactive",
       "Write"
     ],
-    "composerIcon": "./assets/icons/bridge-to-claude-32.png",
-    "logo": "./assets/icons/bridge-to-claude-512.png"
+    "composerIcon": "./assets/icons/covalent-32.png",
+    "logo": "./assets/icons/covalent-512.png"
   }
 }

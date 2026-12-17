@@ -1,9 +1,9 @@
 {
-  "name": "bridge",
-  "displayName": "Bridge",
-  "version": "3.0.0",
+  "name": "covalent",
+  "displayName": "Covalent",
+  "version": "3.1.0",
   "license": "MIT",
-  "description": "Bridge between Claude Code and the Codex CLI on this computer. In Claude Code it adds Codex as a second agent: ask, delegate, review and continue conversations. A local bridge, not an OpenAI product.",
+  "description": "Covalent links Claude Code and the Codex CLI on this computer. In Claude Code it adds Codex as a second agent: ask, delegate, review and continue conversations. An independent plugin, not an OpenAI product.",
   "author": {
     "name": "José Rafael Noriega Cedeño"
   },
@@ -23,7 +23,7 @@
         "codex"
       ],
       "env": {
-        "CLAUDE_BRIDGE_HISTORY": "${user_config.history}"
+        "CLAUDE_PLUGIN_OPTION_HISTORY": "${user_config.history}"
       }
     }
   },
@@ -31,12 +31,7 @@
     "history": {
       "type": "string",
       "title": "History access",
-      "description": "bridge: read only conversations the bridge has run. local: also allow other local Codex conversations when a request names the project folder. off: no history reads.",
-      "options": [
-        "bridge",
-        "local",
-        "off"
-      ],
+      "description": "Type bridge, local or off. bridge: read only conversations the bridge has run. local: also allow other local Codex conversations when a request names the project folder. off: no history reads and no saved previews. Anything else counts as bridge.",
       "default": "bridge"
     }
   }

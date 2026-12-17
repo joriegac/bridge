@@ -121,7 +121,7 @@ function codexMessage(row, id, state) {
 const formats = {
   claude: {
     product: 'Claude Code',
-    root: (env) => path.join(env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'projects'),
+    root: (settings) => path.join(settings.claudeConfigDir || path.join(os.homedir(), '.claude'), 'projects'),
     // <root>/<project>/<uuid>.jsonl. Deeper files are subagent transcripts.
     levels: [1, 1],
     name: new RegExp(`^(${UUID})\\.jsonl$`, 'i'),
@@ -129,7 +129,7 @@ const formats = {
   },
   codex: {
     product: 'Codex',
-    root: (env) => path.join(env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'sessions'),
+    root: (settings) => path.join(settings.codexHome || path.join(os.homedir(), '.codex'), 'sessions'),
     // <root>/YYYY/MM/DD/rollout-<time>-<uuid>.jsonl
     levels: [0, 4],
     name: new RegExp(`^(?:rollout-.*-)?(${UUID})\\.jsonl$`, 'i'),
@@ -223,7 +223,7 @@ async function files(root, format, db, local, stats) {
         if (level < max) await walk(path.join(folder, entry.name), level + 1);
         continue;
       }
-      const id = level >= min && entry.isFile() ? format.name.exec(entry.name)?.[1] : null;
+      const id = level >= min && entry.isFile() ? entry.name.match(format.name)?.[1] : null;
       if (!id || (!local && !Object.hasOwn(db, id))) continue;
       // Never silently choose a path when two transcripts claim the same ID.
       if (found.has(id)) {
@@ -246,18 +246,19 @@ function identify(ref, db) {
   return id;
 }
 
-export function historyStore(loadSessions, env = process.env, kind = 'claude') {
+// settings: { claudeConfigDir, codexHome, mode } where mode is 'bridge', 'local' or 'off'.
+export function historyStore(loadSessions, settings = {}, kind = 'claude') {
   const format = formats[kind];
   if (!format) throw Error('Unknown history format');
-  const root = format.root(env);
+  const root = format.root(settings);
   async function history(input) {
     // Some clients send null for optional arguments they leave out.
     const a = Object.fromEntries(Object.entries(input ?? {}).filter(([, v]) => v != null));
     const { action, session, query = '', scope = 'bridge', cwd } = a;
-    if (env.CLAUDE_BRIDGE_HISTORY === 'off') throw Error('History disabled');
+    if (settings.mode === 'off') throw Error('History disabled');
     if (!actions.includes(action)) throw Error('Invalid history action');
     if (!['bridge', 'local'].includes(scope)) throw Error('Invalid history scope');
-    if (scope === 'local' && (env.CLAUDE_BRIDGE_HISTORY !== 'local' || !cwd))
+    if (scope === 'local' && (settings.mode !== 'local' || !cwd))
       throw Error('Local history requires opt-in and cwd');
     if (cwd !== undefined && (typeof cwd !== 'string' || !path.isAbsolute(cwd)))
       throw Error('Use an absolute cwd');
