@@ -120,31 +120,41 @@ const codex = {
     if (ev.type === 'thread.started') {
       job.sessionId = ev.thread_id || job.sessionId;
       note(`started (${job.model || 'default model'}, ${job.mode})`);
+    } else if (ev.type === 'turn.started') {
+      // A completed earlier turn cannot vouch for an interrupted follow-up.
+      job.turnDone = false;
+      job.turnFailed = job.streamError = job.lastMessage = '';
     } else if (ev.type === 'item.started' && item.type === 'command_execution') note(`runs: ${brief(item.command, 120)}`);
     else if (ev.type === 'item.completed') {
-      if (item.type === 'agent_message' && typeof item.text === 'string' && item.text.trim()) { job.lastMessage = item.text; note(`says: ${brief(item.text, 160)}`); }
-      else if (item.type === 'file_change') note(`edits: ${brief((Array.isArray(item.changes) ? item.changes : []).map(c => c?.path).filter(Boolean).join(', '), 120)}`);
+      if (item.type === 'agent_message' && typeof item.text === 'string' && item.text.trim()) {
+        if (item.phase !== 'commentary') job.lastMessage = item.text; // older versions omit phase
+        note(`says: ${brief(item.text, 160)}`);
+      } else if (item.type === 'file_change') note(`edits: ${brief((Array.isArray(item.changes) ? item.changes : []).map(c => c?.path).filter(Boolean).join(', '), 120)}`);
       else if (item.type === 'mcp_tool_call') note(`tool: ${brief(`${item.server || ''}.${item.tool || ''}`, 80)}`);
       else if (item.type === 'web_search') note(`searches: ${brief(item.query, 120)}`);
       else if (item.type === 'error') job.streamError = String(item.message || '');
-    } else if (ev.type === 'turn.completed') { job.turnDone = true; job.usage = ev.usage; }
-    else if (ev.type === 'turn.failed') job.turnFailed = String(ev.error?.message || 'the turn failed');
+    } else if (ev.type === 'turn.completed') { job.turnDone = true; job.turnFailed = ''; job.usage = ev.usage; }
+    else if (ev.type === 'turn.failed') { job.turnDone = false; job.turnFailed = String(ev.error?.message || 'the turn failed'); }
     else if (ev.type === 'error') job.streamError = String(ev.message || ''); // may be a retry notice: only fatal if no turn completes
   },
 
   // Codex reports no single result event, so the outcome is assembled when the process exits.
-  finalize(job, code) {
+  finalize(job) {
     let last = job.lastMessage || '';
     if (job.scratch) {
-      if (!last) { try { last = fs.readFileSync(path.join(job.scratch, 'last.txt'), 'utf8').trim(); } catch { /* not written */ } }
-      fs.rmSync(job.scratch, { recursive: true, force: true });
+      try { last = fs.readFileSync(path.join(job.scratch, 'last.txt'), 'utf8').trim() || last; } catch { /* not written */ }
+      try { fs.rmSync(job.scratch, { recursive: true, force: true }); }
+      catch { job.notes?.push(`Could not remove the temporary answer folder ${job.scratch}.`); }
       job.scratch = null;
     }
     const u = job.usage && typeof job.usage === 'object' ? job.usage : null;
     const tokens = u && Number.isFinite(u.input_tokens) && Number.isFinite(u.output_tokens) ? `${u.input_tokens} in / ${u.output_tokens} out tokens` : undefined;
-    if (job.turnFailed) job.final = { ok: false, result: last, error: job.turnFailed };
-    else if (job.turnDone || (code === 0 && last)) job.final = { ok: true, result: last, tokens };
-    else if (job.streamError) job.final = { ok: false, result: last, error: job.streamError };
+    // A zero exit code or a partial answer alone does not prove that the turn finished.
+    if (job.turnDone && last) job.final = { ok: true, result: last, tokens };
+    else if (job.turnDone) job.final = { ok: false, result: '', error: 'Codex completed its turn without a final answer' };
+    else if (job.turnDone === false || job.streamError || last) {
+      job.final = { ok: false, result: last, error: job.turnFailed || job.streamError || 'Codex stopped before turn.completed' };
+    }
   },
 };
 

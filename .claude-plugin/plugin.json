@@ -1,7 +1,7 @@
 {
   "name": "promptpong",
   "displayName": "PromptPong",
-  "version": "3.2.0",
+  "version": "3.2.1",
   "license": "MIT",
   "description": "PromptPong links Claude Code and the Codex CLI on this computer. In Claude Code it adds Codex as a second agent: ask, delegate, review and continue conversations. An independent plugin, not an OpenAI product.",
   "author": {

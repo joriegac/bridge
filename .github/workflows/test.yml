@@ -1,0 +1,27 @@
+# Free tests only: no model is called and no account is needed.
+name: Tests
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Full edition
+        run: node test/selftest.mjs
+      - name: Peer responses and history
+        run: node test/peers.mjs
+      - name: Directory edition (Bash, zsh, Windows PowerShell and PowerShell 7, where the system has them)
+        run: node test/directory.mjs

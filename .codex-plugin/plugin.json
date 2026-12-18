@@ -1,6 +1,6 @@
 {
   "name": "promptpong",
-  "version": "3.2.0",
+  "version": "3.2.1",
   "license": "MIT",
   "description": "PromptPong links Codex and Claude Code on this computer. In Codex it adds Claude Code as a second agent; an independent plugin, not an Anthropic product.",
   "mcpServers": {

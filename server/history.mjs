@@ -42,6 +42,18 @@ function integer(n, min, max) {
   if (!Number.isSafeInteger(n) || n < min || n > max) throw Error('Invalid history range');
   return n;
 }
+// Mask the whole quoted value, even when a preview ends before the closing quote.
+const secretValue = /"(?:\\[\s\S]|[^"\\])*"?|'(?:\\[\s\S]|[^'\\])*'?|[^\s"',}]+/;
+const namedSecret = /(\b(?:bearer\s+|(?:password|passwd|secret|token|client[_-]?secret|api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|authorization)["']?\s*[:=]\s*(?:(?:Bearer|Basic|Token)\s+)?))/;
+// Environment-style names such as AWS_SECRET_ACCESS_KEY or GITHUB_TOKEN (but not MAX_TOKENS).
+const envSecret = /(\b[A-Z][A-Z0-9_]*(?:PASSWORD|PASSWD|SECRET|TOKEN|KEY)["']?\s*[:=]\s*)/;
+const namedValues = new RegExp(namedSecret.source + '(' + secretValue.source + ')', 'gi');
+const envValues = new RegExp(envSecret.source + '(' + secretValue.source + ')', 'g');
+function maskValue(_, prefix, value) {
+  const quote = /^["']/.test(value) ? value[0] : '';
+  return prefix + quote + '[redacted]' + quote;
+}
+
 // Best-effort masking. Named values go first so a recognisable token inside one is not masked twice.
 export function clean(text) {
   return text
@@ -49,12 +61,8 @@ export function clean(text) {
       /-----BEGIN [^-\n]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-\n]*PRIVATE KEY-----|$)/g,
       '[private key removed]',
     )
-    .replace(
-      /(\b(?:bearer\s+|(?:password|passwd|secret|client[_-]?secret|api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|authorization)["']?\s*[:=]\s*["']?(?:Bearer\s+)?))[^\s"',}]+/gi,
-      '$1[redacted]',
-    )
-    // Environment-style names such as AWS_SECRET_ACCESS_KEY or GITHUB_TOKEN (but not MAX_TOKENS).
-    .replace(/(\b[A-Z][A-Z0-9_]*(?:PASSWORD|PASSWD|SECRET|TOKEN|KEY)["']?\s*[:=]\s*["']?)[^\s"',}]+/g, '$1[redacted]')
+    .replace(namedValues, maskValue)
+    .replace(envValues, maskValue)
     .replace(
       /\b(?:sk-(?:ant-)?|sk_live_|rk_live_|gh[pousr]_|github_pat_|xox[baprs]-)[\w-]{10,}|\bA(?:KIA|SIA)[0-9A-Z]{16}\b|\bAIza[\w-]{35}|\beyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{5,}/g,
       '[secret removed]',
@@ -93,6 +101,13 @@ function claudeMessage(row, id) {
 function codexMessage(row, id, state) {
   const p = row.payload;
   if (!p || typeof p !== 'object') return;
+  // The filename selects a candidate. Verify which conversation the rollout actually contains before
+  // showing messages or allowing a resume, just as the Claude reader checks each row's sessionId.
+  if (row.type === 'session_meta') {
+    state.matches = p.id === id;
+    state.cwd = state.forkedFrom = state.key = undefined;
+  }
+  if (!state.matches) return;
   if (row.type === 'session_meta' || row.type === 'turn_context') {
     if (typeof p.cwd === 'string' && (row.type === 'turn_context' || !state.cwd)) state.cwd = p.cwd;
     // A fork's file holds only its own turns and points at the conversation it branched from.

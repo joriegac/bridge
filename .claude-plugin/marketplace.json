@@ -9,7 +9,7 @@
       "name": "promptpong",
       "source": "./",
       "description": "Adds the Codex CLI as a second agent in Claude Code; an independent plugin, not an OpenAI product.",
-      "version": "3.2.0"
+      "version": "3.2.1"
     }
   ]
 }

@@ -1,0 +1,23 @@
+{
+  "name": "promptpong",
+  "displayName": "PromptPong",
+  "version": "3.2.1",
+  "license": "MIT",
+  "description": "Work with the Codex CLI from Claude Code: ask Codex questions, hand it tasks, get read-only code reviews and continue Codex sessions. Markdown only: when you ask, Claude runs your own signed-in Codex CLI. An independent plugin, not an OpenAI product.",
+  "author": {
+    "name": "José Rafael Noriega Cedeño"
+  },
+  "homepage": "https://github.com/joriegac/promptpong/tree/main/directory/promptpong",
+  "repository": "https://github.com/joriegac/promptpong",
+  "documentationUrl": "https://github.com/joriegac/promptpong/blob/main/directory/promptpong/README.md",
+  "privacyPolicyUrl": "https://github.com/joriegac/promptpong/blob/main/directory/promptpong/PRIVACY.md",
+  "supportUrl": "https://github.com/joriegac/promptpong/issues",
+  "icon": "./.claude-plugin/icon.png",
+  "keywords": [
+    "codex",
+    "second-opinion",
+    "code-review",
+    "delegation",
+    "agents"
+  ]
+}

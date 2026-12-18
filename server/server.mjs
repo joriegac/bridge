@@ -24,7 +24,7 @@ import { fileURLToPath } from 'node:url';
 import { historyStore, historyTool, contextSchema, clean } from './history.mjs';
 import { PEERS } from './peers.mjs';
 
-const VERSION = '3.2.0';
+const VERSION = '3.2.1';
 const env = process.env;
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -161,40 +161,62 @@ function checkLabel(label) {
 }
 
 // ---------------------------------------------------------------- session memory (persisted)
-function loadSessions() {
+function loadSessions({ forUpdate = false } = {}) {
   try {
     const db = JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf8'));
-    if (!db || typeof db !== 'object' || Array.isArray(db)) return {};
-    return Object.fromEntries(Object.entries(db).filter(([, v]) => v && typeof v === 'object' && !Array.isArray(v)));
-  } catch { return {}; }
+    if (!db || typeof db !== 'object' || Array.isArray(db)) throw new Error('Invalid session list');
+    const valid = Object.entries(db).filter(([id, v]) => UUID_RE.test(id) && v && typeof v === 'object' && !Array.isArray(v));
+    if (forUpdate && valid.length !== Object.keys(db).length) throw new Error('Invalid session entry');
+    return Object.fromEntries(valid);
+  } catch (e) {
+    if (forUpdate && e.code !== 'ENOENT') throw new Error(`Cannot read ${SESSIONS_FILE}. The existing session list was left intact.`);
+    return {};
+  }
 }
-// Returns whether the list was written. Writes are atomic, but two bridge processes saving at the same moment can
-// still overwrite each other's latest change (a known limitation: the list is a convenience, not a database).
-function saveSessions(db) {
-  const tmp = `${SESSIONS_FILE}.${process.pid}.${Date.now()}.tmp`;
+// Serialize read-modify-write across local server processes. The lock doubles as the new file:
+// publishing it with rename releases the lock, and readers only ever see a complete session list.
+function updateSessions(change) {
+  const lock = SESSIONS_FILE + '.lock';
+  fs.mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
+  let fd;
+  for (let attempt = 0; ; attempt++) {
+    try { fd = fs.openSync(lock, 'wx', 0o600); break; } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+      if (attempt >= 25) throw new Error(`Session list is busy. Check for a stale lock at ${lock} after stopping all PromptPong servers.`);
+      // Only another process holds this lock. Bound the delay if it was interrupted.
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+    }
+  }
   try {
-    fs.mkdirSync(STATE_DIR, { recursive: true });
-    const keep = Object.entries(db).sort((a, b) => String(b[1].updated).localeCompare(String(a[1].updated))).slice(0, 300);
-    fs.writeFileSync(tmp, JSON.stringify(Object.fromEntries(keep), null, 1), { mode: 0o600, flag: 'wx' });
-    fs.renameSync(tmp, SESSIONS_FILE);
-    return true;
-  } catch { fs.rmSync(tmp, { force: true }); return false; /* memory is a convenience; never fail a run over it */ }
+    let result;
+    try {
+      const db = loadSessions({ forUpdate: true });
+      result = change(db);
+      const keep = Object.entries(db).sort((a, b) => String(b[1].updated).localeCompare(String(a[1].updated))).slice(0, 300);
+      fs.writeFileSync(fd, JSON.stringify(Object.fromEntries(keep), null, 1));
+    } finally { fs.closeSync(fd); }
+    fs.renameSync(lock, SESSIONS_FILE);
+    return result;
+  } catch (e) {
+    fs.rmSync(lock, { force: true });
+    throw e;
+  }
 }
 function recordSession(id, patch) {
-  const db = loadSessions();
-  const prev = db[id] || { created: now(), turns: 0 };
-  db[id] = { ...prev, ...Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined)), turns: (prev.turns || 0) + 1, updated: now() };
-  for (const [k, v] of Object.entries(patch)) if (v === null) delete db[id][k]; // null removes a stored field
-  if (patch.label) for (const [k, v] of Object.entries(db)) if (k !== id && v.label === patch.label) delete v.label; // labels are unique
-  saveSessions(db);
+  updateSessions(db => {
+    const prev = db[id] || { created: now(), turns: 0 };
+    db[id] = { ...prev, ...Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined)), turns: (prev.turns || 0) + 1, updated: now() };
+    for (const [k, v] of Object.entries(patch)) if (v === null) delete db[id][k]; // null removes a stored field
+    if (patch.label) for (const [k, v] of Object.entries(db)) if (k !== id && v.label === patch.label) delete v.label; // labels are unique
+  });
 }
-function resolveSession(ref) {
+function resolveSession(ref, db) {
   if (ref == null || ref === '') return null;
   if (typeof ref !== 'string' || !/^[\w.:-]{1,100}$/.test(ref)) throw new Error('Invalid session (use a session id or a label)');
-  const db = loadSessions();
-  if (Object.hasOwn(db, ref)) return { id: ref, ...db[ref] };
+  db ??= loadSessions();
+  if (Object.hasOwn(db, ref)) return { ...db[ref], id: ref };
   const hit = Object.entries(db).find(([, v]) => v.label === ref);
-  if (hit) return { id: hit[0], ...hit[1] };
+  if (hit) return { ...hit[1], id: hit[0] };
   if (UUID_RE.test(ref)) return { id: ref, external: true }; // a conversation this bridge did not start
   throw new Error(`Unknown session "${ref}". Call ${P.id}_sessions to see known sessions and labels.`);
 }
@@ -222,21 +244,16 @@ function snapshot(root) {
   return { files, truncated };
 }
 
-function readText(file) {
-  try { const st = fs.statSync(file); if (st.size > 256 * 1024) return null; const b = fs.readFileSync(file); return b.includes(0) ? null : b.toString('utf8'); } catch { return null; }
-}
-
 function computeChanges(root, before) {
   const after = snapshot(root); const files = [];
   for (const [rel, a] of after.files) {
     const b = before.files.get(rel);
     if (!b) {
       // Past an incomplete first listing, a file it did not cover may well have existed before the run.
-      if (!before.truncated) files.push({ rel, kind: 'A', before: '', after: a.c ?? readText(path.join(root, rel)) });
+      if (!before.truncated) files.push({ rel, kind: 'A', before: '', after: a.c });
     } else if (a.c != null && b.c != null ? a.c !== b.c : a.m !== b.m || a.s !== b.s) { // contents decide when both were read
-      const cur = a.c ?? readText(path.join(root, rel));
-      if (cur != null && b.c != null && cur === b.c) continue; // touched but identical
-      files.push({ rel, kind: 'M', before: b.c, after: cur });
+      // Keep metadata only when the text exceeds the snapshot budget.
+      files.push({ rel, kind: 'M', before: b.c, after: a.c });
     }
   }
   const truncated = before.truncated || after.truncated;
@@ -251,9 +268,14 @@ function unifiedDiff(rel, before, after) {
   try {
     const fa = path.join(tmp, 'a'), fb = path.join(tmp, 'b');
     fs.writeFileSync(fa, before ?? ''); fs.writeFileSync(fb, after ?? '');
-    let r = spawnSync('diff', ['-u', '-L', `a/${rel}`, '-L', `b/${rel}`, fa, fb], { encoding: 'utf8', windowsHide: true });
-    if (r.error) r = spawnSync('git', ['diff', '--no-index', '--no-color', fa, fb], { encoding: 'utf8', windowsHide: true });
-    return r.error ? null : (r.stdout || '');
+    const opts = { encoding: 'utf8', windowsHide: true, timeout: 10000 };
+    const diff = spawnSync('diff', ['-u', '-L', `a/${rel}`, '-L', `b/${rel}`, fa, fb], opts);
+    if (!diff.error && diff.status === 1) return diff.stdout;
+    // Git's no-index headers contain temporary paths. Keep only the hunks and name the actual file.
+    const git = spawnSync('git', ['diff', '--no-index', '--no-color', '--no-ext-diff', '--no-textconv', '--', fa, fb], opts);
+    const hunk = git.stdout?.indexOf('\n@@ ');
+    if (git.error || git.status !== 1 || !(hunk >= 0)) return null;
+    return `--- a/${rel}\n+++ b/${rel}${git.stdout.slice(hunk)}`;
   } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
 }
 
@@ -271,7 +293,7 @@ function renderChanges(ch, budget = 24000) {
         stat = ` (+${(d.match(/^\+(?!\+\+ )/gm) || []).length} -${(d.match(/^-(?!-- )/gm) || []).length})`;
         diffs.push(d.endsWith('\n') ? d : `${d}\n`); size += d.length;
       } else stat = size > budget ? ' (diff omitted)' : ' (diff unavailable)';
-    } else if (f.kind !== 'D') stat = ' (binary or large file; diff not shown)';
+    } else if (f.kind !== 'D') stat = ' (file contents unavailable or over the snapshot limit)';
     lines.push(`  ${f.kind} ${f.rel}${stat}`);
   }
   if (ch.files.length > MAX_LISTED_CHANGES) lines.push(`  … and ${ch.files.length - MAX_LISTED_CHANGES} more`);
@@ -386,6 +408,7 @@ function pump() {
 }
 
 function note(job, msg) {
+  msg = clean(msg);
   job.activity.push(`+${secs(job)}s ${msg}`);
   if (job.activity.length > 200) job.activity.shift();
   for (const fn of job.listeners) { try { fn(msg); } catch { /* ignore */ } }
@@ -398,7 +421,7 @@ function onEvent(job, line) {
 }
 
 // The peer runs as the same user, so it inherits the environment (proxies, certificates, sign-ins). Bridge settings
-// stay with this direction; only the nesting depth (and a read-only run's restriction) is passed on to the peer.
+// stay with this direction except for the nesting limit, current depth and read-only restriction.
 // Variable names are case-insensitive on Windows, so they are compared that way there.
 function childEnv(readOnly = READ_ONLY) {
   const norm = k => (WIN ? k.toUpperCase() : k);
@@ -410,6 +433,7 @@ function childEnv(readOnly = READ_ONLY) {
     e[k] = v;
   }
   e.CLAUDE_BRIDGE_DEPTH = String(DEPTH + 1);
+  e.CLAUDE_BRIDGE_MAX_DEPTH = String(MAX_DEPTH);
   if (readOnly) { e.CLAUDE_BRIDGE_READ_ONLY = '1'; e.GIT_OPTIONAL_LOCKS = '0'; } // git status must not rewrite the index
   if (WIN) e.NoDefaultCurrentDirectoryInExePath = '1'; // a shim's bare "node" must not be found in the project folder
   const extra = [BIN && path.isAbsolute(BIN) ? path.dirname(BIN) : '', ...EXTRA_DIRS];
@@ -443,6 +467,7 @@ function startJob(job) {
     job.abandon = () => { child.stdout.destroy(); child.stderr.destroy(); done(null); };
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', d => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { const l = buf.slice(0, i).trim(); buf = buf.slice(i + 1); if (l) onEvent(job, l); } });
+    child.stderr.setEncoding('utf8');
     child.stderr.on('data', d => { err = (err + d).slice(-8000); });
     child.on('error', e => {
       err += e.code === 'ENOENT' ? `\n${notFound()}` : `\n${e.message}`;
@@ -466,6 +491,16 @@ function finish(job, code, err) {
   else if (job.status === 'cancelled') job.error = 'Cancelled.';
   else if (!f) job.error = `${T} exited${code != null ? ` with code ${code}` : job.exitSignal ? ` on signal ${job.exitSignal}` : ''} without a result. ${oneLine(err, 1500)}`.trim();
   else if (!f.ok) job.error = `${f.error ? `${oneLine(f.error, 600)}. ` : ''}${job.result ? '' : oneLine(err, 800)}`.trim();
+  // A peer can silently start over instead of resuming. Never label or expose the wrong conversation as a reply.
+  const badId = job.sessionId != null && (typeof job.sessionId !== 'string' || !UUID_RE.test(job.sessionId));
+  const wrongSession = job.resume && job.sessionId && (job.fork ? job.sessionId === job.resume : job.sessionId !== job.resume);
+  if (badId || wrongSession || (job.resume && !job.sessionId && job.status === 'done')) {
+    const reason = badId ? 'returned an invalid session ID' : job.fork ? 'did not confirm a new fork' : 'did not confirm the requested session';
+    if (job.status === 'done') job.status = 'failed';
+    job.error = [job.error, `${T} ${reason}. Check the peer CLI before retrying.`].filter(Boolean).join(' ');
+    job.sessionId = job.label = null;
+    job.result = '';
+  }
   // A finished answer is kept, but an abnormal exit after it is worth knowing about.
   if (job.status === 'done' && ((code != null && code !== 0) || job.exitSignal)) {
     job.notes.push(`${T} returned its answer but then exited ${job.exitSignal ? `on signal ${job.exitSignal}` : `with code ${code}`}. ${oneLine(err, 300)}`.trim());
@@ -483,7 +518,10 @@ function finish(job, code, err) {
     try {
       recordSession(job.sessionId, { label: job.setLabel, cwd: job.cwd, model: job.model || undefined, kind: job.kind,
         forked_from: job.fork ? job.resume : undefined, last_prompt: keep ? preview(job.prompt, 200) : null, last_result: keep ? preview(job.result || job.error, 300) : null });
-    } catch { /* memory is a convenience */ }
+    } catch (e) {
+      job.sessionSaveFailed = true;
+      job.notes.push(`The session list was not updated. ${e.message}`);
+    }
   }
   note(job, `finished: ${job.status}`);
   job._resolve(job);
@@ -534,7 +572,7 @@ function cancel(job) {
 function render(job, { activity = false } = {}) {
   const parts = [];
   if (job.status === 'done') parts.push(job.result || `(${T} returned no text)`);
-  else if (!FINISHED.has(job.status)) parts.push(`${job.id} is ${job.status} (${secs(job)}s so far): ${oneLine(job.prompt, 160)}`);
+  else if (!FINISHED.has(job.status)) parts.push(`${job.id} is ${job.status} (${secs(job)}s so far): ${preview(job.prompt, 160)}`);
   else parts.push(`${T} run ${job.status}${job.error ? `: ${job.error}` : ''}${job.result ? `\n\n${job.result}` : ''}`);
   if (job.changesText) parts.push(job.changesText);
   if (job.notes.length) parts.push(`Notes:\n${job.notes.map(n => `- ${n}`).join('\n')}`);
@@ -545,7 +583,7 @@ function render(job, { activity = false } = {}) {
     job.modelUsed || job.model || 'default model', job.mode, `${secs(job)}s`, job.turns != null && `${job.turns} turns`,
     job.cost != null && `$${Number(job.cost).toFixed(4)}`, job.tokens].filter(Boolean);
   parts.push(`[${meta.join(' · ')}]`);
-  if (FINISHED.has(job.status) && job.sessionId) parts.push(`To reply, call ${P.id} with session "${label || job.sessionId}" (add fork: true to branch off instead).`);
+  if (FINISHED.has(job.status) && job.sessionId && !job.sessionSaveFailed) parts.push(`To reply, call ${P.id} with session "${label || job.sessionId}" (add fork: true to branch off instead).`);
   return parts.join('\n\n');
 }
 
@@ -695,6 +733,7 @@ async function toolRun(a, ctx) {
 }
 
 async function toolReview(a, ctx) {
+  if (!a.cwd.trim()) throw new Error('cwd is required for a review');
   const scope = a.scope || 'uncommitted';
   const base = a.base || 'main';
   if (typeof base !== 'string' || !/^[\w./~^@{}][\w./~^@{}-]{0,199}$/.test(base)) throw new Error('Invalid base');
@@ -723,8 +762,15 @@ async function toolReview(a, ctx) {
   }
   if (scope !== 'files') {
     // Fail before spending a model call when there is no repository to diff.
-    const git = spawnSync('git', ['-C', run.cwd, 'rev-parse', '--is-inside-work-tree'], { encoding: 'utf8', windowsHide: true });
-    if (!git.error && git.status !== 0) throw new Error(`${run.cwd} is not inside a git repository. Use scope "files" with paths to review plain files.`);
+    const checkGit = (...args) => {
+      const result = spawnSync('git', ['-C', run.cwd, ...args], { encoding: 'utf8', windowsHide: true, timeout: 10000 });
+      if (result.error) throw new Error(`Could not run Git to check the review scope: ${result.error.message}`);
+      return result;
+    };
+    const git = checkGit('rev-parse', '--is-inside-work-tree');
+    if (git.status !== 0 || git.stdout.trim() !== 'true') throw new Error(`${run.cwd} is not inside a Git working tree. Use scope "files" with paths to review plain files.`);
+    if (scope === 'branch' && checkGit('merge-base', base, 'HEAD').status !== 0) throw new Error(`Cannot compare HEAD with ${base}. Check the base and available Git history.`);
+    if (scope === 'last_commit' && checkGit('rev-parse', '--verify', 'HEAD^{commit}').status !== 0) throw new Error('There is no commit to review at HEAD.');
   }
   await checkExternal(run);
   if (ctx.cancelled) return text('Cancelled before it started.', true);
@@ -750,7 +796,7 @@ async function toolJob(a, ctx) {
     if (!jobs.size) return text('No jobs in this session yet.');
     const db = loadSessions(); // current labels: a session may have been renamed since its job started
     return text([...jobs.values()].map(j => { const label = j.sessionId ? db[j.sessionId]?.label : j.label;
-      return `${j.id}  ${j.status.padEnd(9)} ${String(secs(j)).padStart(5)}s  ${label ? `[${label}] ` : ''}${j.kind === 'review' ? '(review) ' : ''}${oneLine(j.prompt, 90)}`; }).join('\n'));
+      return `${j.id}  ${j.status.padEnd(9)} ${String(secs(j)).padStart(5)}s  ${label ? `[${label}] ` : ''}${j.kind === 'review' ? '(review) ' : ''}${preview(j.prompt, 90)}`; }).join('\n'));
   }
   if (action === 'status') {
     const list = pickJobs(a, true);
@@ -758,6 +804,7 @@ async function toolJob(a, ctx) {
     return text(list.map(j => render(j, { activity: true })).join('\n\n========\n\n'));
   }
   if (action === 'cancel') {
+    if (a.job_id != null && a.job_ids != null) throw new Error('Use only one of job_id and job_ids');
     const list = pickJobs(a, true);
     return text(list.length ? list.map(j => `${j.id}: ${cancel(j) ? 'cancelling' : `already ${j.status}`}`).join('\n') : 'Nothing to cancel.');
   }
@@ -783,8 +830,8 @@ async function toolJob(a, ctx) {
 
 async function toolSessions(a) {
   const action = a.action || 'list';
-  const db = loadSessions();
   if (action === 'list') {
+    const db = loadSessions();
     let rows = Object.entries(db).sort((x, y) => String(y[1].updated).localeCompare(String(x[1].updated)));
     if (a.cwd != null && typeof a.cwd !== 'string') throw new Error('cwd must be a path');
     if (a.cwd) rows = rows.filter(([, v]) => typeof v.cwd === 'string' && path.resolve(v.cwd) === path.resolve(a.cwd));
@@ -792,24 +839,24 @@ async function toolSessions(a) {
     if (!rows.length) return text('No sessions yet.');
     const previews = HISTORY_MODE !== 'off'; // with history off, what was asked and answered is not shown
     return text(rows.map(([id, v]) => `${v.label ? `[${v.label}] ` : ''}${id}\n  folder: ${v.cwd || '(unknown)'} · ${v.model || 'default model'} · ${v.turns || 0} turn(s) · ${v.kind || 'task'} · updated ${v.updated}`
-      + `${v.forked_from ? ` · forked from ${v.forked_from}` : ''}${previews ? `\n  last ask: ${v.last_prompt || ''}\n  last answer: ${v.last_result || ''}` : ''}`).join('\n\n'));
+      + `${v.forked_from ? ` · forked from ${v.forked_from}` : ''}${previews ? `\n  last ask: ${preview(v.last_prompt, 200)}\n  last answer: ${preview(v.last_result, 300)}` : ''}`).join('\n\n'));
   }
   if (!['rename', 'forget'].includes(action)) throw new Error(`Unknown action ${action}`);
-  const s = resolveSession(a.session);
-  if (!s) throw new Error('session is required');
-  if (action === 'rename') {
-    const label = checkLabel(a.label);
-    // Listing a session here makes it readable through history, so only sessions the bridge has run qualify.
-    if (!Object.hasOwn(db, s.id)) throw new Error(`${s.id} is not a session this bridge has run. Continue it with ${P.id} first; then it can be labelled.`);
-    for (const v of Object.values(db)) if (v.label === label) delete v.label;
-    db[s.id] = { ...db[s.id], label, updated: now() };
-    if (!saveSessions(db)) throw new Error(`Could not save the session list at ${SESSIONS_FILE}; the label was not changed.`);
-    return text(`Session ${s.id} is now labelled "${label}".`);
-  }
-  if (!Object.hasOwn(db, s.id)) return text(`${s.id} was not in the list.`);
-  delete db[s.id];
-  if (!saveSessions(db)) throw new Error(`Could not save the session list at ${SESSIONS_FILE}; ${s.id} is still listed.`);
-  return text(`Forgot ${s.id} (${T}'s own history is unchanged).`);
+  return updateSessions(db => {
+    const s = resolveSession(a.session, db);
+    if (!s) throw new Error('session is required');
+    if (action === 'rename') {
+      const label = checkLabel(a.label);
+      // Listing a session here makes it readable through history, so only sessions the bridge has run qualify.
+      if (!Object.hasOwn(db, s.id)) throw new Error(`${s.id} is not a session this bridge has run. Continue it with ${P.id} first; then it can be labelled.`);
+      for (const v of Object.values(db)) if (v.label === label) delete v.label;
+      db[s.id] = { ...db[s.id], label, updated: now() };
+      return text(`Session ${s.id} is now labelled "${label}".`);
+    }
+    if (!Object.hasOwn(db, s.id)) return text(`${s.id} was not in the list.`);
+    delete db[s.id];
+    return text(`Forgot ${s.id} (${T}'s own history is unchanged).`);
+  });
 }
 
 async function toolStatus() {
@@ -858,6 +905,10 @@ function checkArgs(name, a) {
   const schema = TOOLS.find(t => t.name === name)?.inputSchema || {};
   for (const k of schema.required || []) if (a[k] == null) throw new Error(`${k} is required`);
   for (const [k, v] of Object.entries(a)) {
+    // A misspelt selector must never turn a single cancellation into cancel-all.
+    if (name === `${P.id}_job` && a.action === 'cancel' && !Object.hasOwn(schema.properties, k)) {
+      throw new Error(`Unknown argument "${k}". Use job_id or job_ids to select jobs.`);
+    }
     const s = schema.properties?.[k];
     if (!s?.type || v == null) continue;
     // A single string still works where a list of strings is expected (the tools have always accepted that).

@@ -2,7 +2,7 @@
 // Self-test for the PromptPong MCP server. It calls no model: both halves are driven against a fake peer CLI that echoes
 // the arguments and stdin it was given. On Windows the fake is a .cmd shim, so the cmd.exe quoting path is exercised.
 // Run: node test/selftest.mjs
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,14 +22,18 @@ if (args.includes('--help')) { console.log('--restricted --strict-mcp-config --t
 if (args.includes('--version')) { console.log('fake-peer 1.0'); process.exit(0); }
 let stdin = '';
 process.stdin.on('data', d => { stdin += d; }).on('end', () => {
-  const report = JSON.stringify({ args, stdin });
+  const report = JSON.stringify({ args, stdin, depth: process.env.CLAUDE_BRIDGE_DEPTH, limit: process.env.CLAUDE_BRIDGE_MAX_DEPTH,
+    readOnly: process.env.CLAUDE_BRIDGE_READ_ONLY });
   if (kind === 'codex') {
-    console.log(JSON.stringify({ type: 'thread.started', thread_id: '${CODEX_ID}' }));
+    if (process.env.FAKE_EDIT === '1') require('node:fs').writeFileSync('tracked.txt', 'after\\n');
+    const id = process.env.FAKE_ID || (args.includes('resume') ? args[args.indexOf('resume') + 1] : '${CODEX_ID}');
+    console.log(JSON.stringify({ type: 'thread.started', thread_id: id }));
     console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: report } }));
     console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 1, output_tokens: 1 } }));
   } else {
-    console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: '${CLAUDE_ID}', model: 'fake' }));
-    console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: report, session_id: '${CLAUDE_ID}' }));
+    const id = process.env.FAKE_ID || (args.includes('--resume') && !args.includes('--fork-session') ? args[args.indexOf('--resume') + 1] : '${CLAUDE_ID}');
+    console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: id, model: 'fake' }));
+    console.log(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: report, session_id: id }));
   }
 });`);
 function fakeBin(kind) {
@@ -54,6 +58,7 @@ function server(peer, extraEnv = {}, extraArgs = []) {
     stdio: ['pipe', 'pipe', 'inherit'],
   });
   const seen = []; const waiting = new Map(); let buf = ''; let n = 0;
+  child.stdout.setEncoding('utf8');
   child.stdout.on('data', d => {
     buf += d; let i;
     while ((i = buf.indexOf('\n')) >= 0) {
@@ -121,6 +126,47 @@ await test('an empty job_ids list does not mean "all jobs"', async () => {
   const r = await codex.call('codex_job', { action: 'cancel', job_ids: [] });
   check(r.isError && /job_ids is empty/.test(r.text), r.text);
 });
+await test('a misspelled selection cannot cancel all jobs', async () => {
+  const r = await codex.call('codex_job', { action: 'cancel', jobId: 'job-3' });
+  check(r.isError && /Unknown argument/.test(r.text), r.text);
+});
+await test('a bare repository cannot be reviewed as a working tree', async () => {
+  const bare = path.join(tmp, 'bare.git');
+  execFileSync('git', ['init', '-q', '--bare', bare]);
+  const r = await codex.call('codex_review', { cwd: bare });
+  check(r.isError && /working tree/.test(r.text), r.text);
+});
+await test('missing revisions fail before a review starts', async () => {
+  const repo = path.join(tmp, 'empty-worktree');
+  execFileSync('git', ['init', '-q', repo]);
+  const last = await codex.call('codex_review', { cwd: repo, scope: 'last_commit' });
+  const branch = await codex.call('codex_review', { cwd: repo, scope: 'branch', base: 'missing' });
+  check(last.isError && /no commit/.test(last.text), last.text);
+  check(branch.isError && /Cannot compare/.test(branch.text), branch.text);
+});
+await test('change reports label diff hunks with the project file, including on Windows', async () => {
+  const folder = path.join(tmp, 'editing');
+  fs.mkdirSync(folder);
+  fs.writeFileSync(path.join(folder, 'tracked.txt'), 'before\n');
+  const peer = server('codex', { FAKE_EDIT: '1' });
+  try {
+    const run = await peer.call('codex', { cwd: folder, prompt: 'edit', permission_mode: 'workspace-write' });
+    check(!run.isError && run.text.includes('--- a/tracked.txt\n+++ b/tracked.txt\n@@ ') && run.text.includes('-before\n+after'), run.text);
+  } finally { peer.close(); }
+});
+await test('a job list masks credentials in the request and an existing session preview', async () => {
+  const folder = path.join(tmp, 'previews');
+  fs.mkdirSync(folder);
+  fs.writeFileSync(path.join(folder, 'sessions.codex.json'), JSON.stringify({ [CLAUDE_ID]: { last_prompt: 'TOKEN=sensitive', last_result: 'password="sensitive value"' } }));
+  const peer = server('codex', { CLAUDE_BRIDGE_STATE_DIR: folder });
+  try {
+    await peer.call('codex', { prompt: 'Authorization: Basic sensitive', cwd: tmp });
+    for (const tool of ['codex_sessions', 'codex_job']) {
+      const r = await peer.call(tool, { action: 'list' });
+      check(!r.isError && r.text.includes('[redacted]') && !r.text.includes('sensitive'), r.text);
+    }
+  } finally { peer.close(); }
+});
 await test('resuming a conversation the bridge did not start is refused', async () => {
   const r = await codex.call('codex', { prompt: 'x', cwd: tmp, session: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' });
   check(r.isError && /not a session this bridge has run/.test(r.text), r.text);
@@ -157,6 +203,71 @@ if (WIN) {
   });
 }
 codex.close();
+
+await test('a read-only task passes its depth limit on to the next server', async () => {
+  const first = server('codex', { CLAUDE_BRIDGE_MAX_DEPTH: '1' });
+  try {
+    const r = await first.call('codex', { prompt: 'hello', cwd: tmp });
+    const { depth, limit, readOnly } = report(r);
+    check(depth === '1' && limit === '1' && readOnly === '1', r.text);
+    const nested = server('claude', { CLAUDE_BRIDGE_DEPTH: depth, CLAUDE_BRIDGE_MAX_DEPTH: limit, CLAUDE_BRIDGE_READ_ONLY: readOnly });
+    try {
+      const denied = await nested.call('claude', { prompt: 'again', cwd: tmp });
+      check(denied.isError && /Refusing nested call/.test(denied.text), denied.text);
+    } finally { nested.close(); }
+  } finally { first.close(); }
+});
+
+await test('a different session on resume or the same one on fork cannot replace the original', async () => {
+  const folder = path.join(tmp, 'identity');
+  fs.mkdirSync(folder);
+  const file = path.join(folder, 'sessions.codex.json');
+  const original = JSON.stringify({ [CODEX_ID]: { cwd: tmp, label: 'original' } });
+  fs.writeFileSync(file, original);
+  for (const fork of [false, true]) {
+    const peer = server('codex', { CLAUDE_BRIDGE_STATE_DIR: folder, FAKE_ID: fork ? CODEX_ID : CLAUDE_ID });
+    try {
+      const r = await peer.call('codex', { prompt: 'follow-up', session: 'original', fork, label: 'replacement' });
+      check(r.isError && /did not confirm/.test(r.text) && !/To reply/.test(r.text), r.text);
+      check(fs.readFileSync(file, 'utf8') === original, 'a mismatched session changed the saved list');
+    } finally { peer.close(); }
+  }
+});
+
+await test('two independent servers can save, rename and forget sessions in one list', async () => {
+  const settings = { CLAUDE_BRIDGE_STATE_DIR: path.join(tmp, 'concurrent') };
+  const file = path.join(settings.CLAUDE_BRIDGE_STATE_DIR, 'sessions.codex.json');
+  const peers = [CODEX_ID, CLAUDE_ID].map(FAKE_ID => server('codex', { ...settings, FAKE_ID }));
+  try {
+    const runs = await Promise.all(peers.map((p, i) => p.call('codex', { prompt: 'test', cwd: tmp, label: 'initial' + i })));
+    for (const r of runs) check(!r.isError && !r.text.includes('not updated'), r.text);
+    const changes = await Promise.all(peers.map((p, i) => p.call('codex_sessions', { action: 'rename', session: 'initial' + i, label: 'updated' + i })));
+    for (const r of changes) check(!r.isError, r.text);
+    const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
+    check(saved[CODEX_ID]?.label === 'updated0' && saved[CLAUDE_ID]?.label === 'updated1', 'lost a concurrent edit');
+    const removed = await peers[0].call('codex_sessions', { action: 'forget', session: 'updated1' });
+    check(!removed.isError && Object.keys(JSON.parse(fs.readFileSync(file, 'utf8'))).join() === CODEX_ID, removed.text);
+    check(!fs.existsSync(file + '.lock'), 'lock left after update');
+  } finally { peers.forEach(p => p.close()); }
+});
+
+await test('a failed save warns the caller and leaves damaged or locked data alone', async () => {
+  const folder = path.join(tmp, 'busy');
+  fs.mkdirSync(folder);
+  const file = path.join(folder, 'sessions.codex.json');
+  const peer = server('codex', { CLAUDE_BRIDGE_STATE_DIR: folder });
+  try {
+    fs.writeFileSync(file, '{invalid');
+    const r = await peer.call('codex', { prompt: 'question', cwd: tmp });
+    check(!r.isError && r.text.includes('not updated') && !r.text.includes('To reply'), r.text);
+    check(fs.readFileSync(file, 'utf8') === '{invalid' && !fs.existsSync(file + '.lock'), 'damaged list overwritten or locked');
+    fs.writeFileSync(file, '{}');
+    fs.writeFileSync(file + '.lock', 'another writer');
+    const busy = await peer.call('codex', { prompt: 'question', cwd: tmp });
+    check(!busy.isError && busy.text.includes('Session list is busy'), busy.text);
+    check(fs.readFileSync(file + '.lock', 'utf8') === 'another writer' && fs.readFileSync(file, 'utf8') === '{}', 'overwrote a lock');
+  } finally { peer.close(); }
+});
 
 const claude = server('claude', {}, ['--cwd-required']);
 await claude.request('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'codex-mcp-client', version: '1' } });
@@ -246,6 +357,6 @@ await test('an unknown history value falls back to the safe default', async () =
 });
 typo.close();
 
-fs.rmSync(tmp, { recursive: true, force: true });
+fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 console.log(failed ? `\n${failed} test(s) failed` : '\nAll tests passed');
 process.exit(failed ? 1 : 0);

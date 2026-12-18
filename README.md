@@ -14,7 +14,21 @@ both: Claude Code reads `.claude-plugin/` and gets the Codex half, Codex reads `
 PromptPong is an independent plugin, not a product of Anthropic or OpenAI. The two agents hand work back and forth,
 like a rally.
 
-## Install
+## Two editions
+
+- **Full edition** (this folder): the local MCP server described here, in both directions, with background jobs,
+  labelled conversations and history. Install it from GitHub with the commands below.
+- **Directory edition** ([`directory/promptpong/`](directory/promptpong/README.md)) is made for the Claude
+  plugin directory. Two Markdown skills teach Claude Code to run your installed Codex CLI directly. It
+  covers asking, handing over tasks, read-only reviews and continuing Codex sessions, but has no job queue, labels or
+  history, and only works from Claude Code to Codex.
+
+Use one or the other in Claude Code: with both installed, Claude has two ways to reach Codex.
+
+## Install the full edition
+
+The GitHub marketplace commands below install the full edition. For the two Markdown skills, follow
+the [directory edition instructions](directory/promptpong/README.md#install).
 
 Claude Code (2.1.292 or later installs in one step; inside a session, type `/plugin install promptpong --marketplace joriegac/promptpong`):
 
@@ -84,25 +98,45 @@ names, Bridge and Covalent), so existing configuration and remembered conversati
 - **History.** PromptPong keeps a short list of the conversations it ran (label, folder, and a masked preview of the
   last exchange) and can read those transcripts back. Other local conversations can be read, or continued, only with
   the `local` setting and their exact project folder. Transcripts are treated as untrusted data, likely secrets are masked, and
-  excerpts are sent to the other agent only when a request attaches them explicitly.
+  excerpts are sent to the other agent only when a request attaches them explicitly. Masking is best effort.
+  The history reader skips Codex transcripts that lack matching session metadata.
 
 ## Icons
 
 Original artwork in `assets/icons/` (SVG sources and PNG renders): one eight-ray spark, four soft terracotta
-rays crossed by four crisp black bars, for the two agents in one mark. `promptpong-512.png` is the listing icon (also
-`.claude-plugin/icon.png`); `promptpong-32.png`, drawn from `promptpong-small.svg` on a light tile so it reads in
-dark themes, is the tool icon in `server/`.
+rays crossed by four crisp black bars, for the two agents in one mark, on a light tile with a black outline so it reads
+in light and dark themes. `promptpong-512.png` is the listing icon (also both editions' `.claude-plugin/icon.png`);
+`promptpong-32.png`, drawn from `promptpong-small.svg` with bolder rays for small sizes, is the tool icon in `server/`.
 
 ![PromptPong tool icon](assets/icons/promptpong-32.png)
 
 ## Testing
 
     node test/selftest.mjs
+    node test/peers.mjs
+    node test/directory.mjs
 
-It calls no model: both halves are driven against a fake peer CLI.
+These tests call no model and need no account. They drive both halves of the full edition with fake peers, check
+interrupted responses and synthetic transcript handling, then run the directory skills' commands against a stand-in
+Codex in each available shell. The GitHub Actions workflow runs all three on Linux, macOS and Windows.
+
+    node test/directory-live.mjs --model sonnet
+
+This one gives a real Claude 58 requests, among them failures, secrets, refused commands and planted instructions, and
+checks what it ran, changed and reported. Codex is still the stand-in, so it uses your Claude allowance but no Codex
+allowance. Claude's commands run without asking there, so use a computer or account where that is acceptable.
+
+To run Claude Code's local checks for the directory edition, use
+
+    claude plugin validate --strict --profile directory directory/promptpong
+
+The developer portal runs additional checks and a separate review.
 
 ## Known limitations
 
-Two PromptPong processes saving the conversation list at the same moment can overwrite each other's
-latest change. Change tracking compares the run's folder before and after, so edits you make there during a run show
-up in its diff.
+- PromptPong locks the conversation list during each update. If a process stops in the middle of a save, a
+  later run may report a busy list. Stop all PromptPong servers before moving the reported `.lock` file aside.
+  Keep it private because it can contain session previews. A failed save leaves the previous list in place.
+- Change tracking compares the run's folder before and after. Edits you make there during a run show up in its diff.
+  Each snapshot stores up to 32 MiB of text. Files over 256 KiB and files beyond the text budget are tracked by size
+  and modification time, so some changes can be missed.
