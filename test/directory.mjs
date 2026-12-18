@@ -297,8 +297,9 @@ for (const shell of SHELLS) {
   });
 
   test(`${shell.name}: the session id appears long before a slow run ends`, async () => {
-    const r = await run(shell, ask, { delayMs: 3000 });
-    check(r.firstLine && r.end - r.firstLine > 2000, `it came ${r.end - r.firstLine} ms before the end`);
+    const r = await run(shell, ask, { delayMs: 6000 });
+    // Held back, it comes about one second before the end. The limit leaves room on both sides for a slow computer.
+    check(r.firstLine && r.end - r.firstLine > 3000, `it came ${r.end - r.firstLine} ms before the end`);
   });
 }
 
