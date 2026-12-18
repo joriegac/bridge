@@ -1,7 +1,5 @@
 # PromptPong
 
-![PromptPong icon](.claude-plugin/icon.png)
-
 PromptPong lets Claude Code work with the Codex CLI, OpenAI's coding agent, on your own computer. Ask Codex a
 question, hand it a task, get a read-only review of your changes, or continue an earlier Codex session. Claude checks
 what comes back and reports it to you.

@@ -56,6 +56,9 @@ test('no hidden text: invisible characters or HTML comments', () => {
   }
 });
 
+// The directory refuses a version in which a file that plugin.json links to, such as the README, names a bundled image.
+test('only the manifest names the icon', () => same(listFiles(PLUGIN).filter(f => /\.(md|json)$/.test(f) && read(PLUGIN, f).includes('icon.png')), ['.claude-plugin/plugin.json'], 'files that name it'));
+
 test('links between the documents work', () => {
   for (const f of ['README.md', 'PRIVACY.md']) {
     for (const [, target] of read(PLUGIN, f).matchAll(/\]\((?!https?:|#)([^)#]+)[^)]*\)/g)) check(fs.existsSync(path.join(PLUGIN, target)), `${f} links to a missing file: ${target}`);
